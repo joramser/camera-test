@@ -8,7 +8,9 @@ Camera Test is an Omarchy Shell bar widget for previewing and verifying connecte
 - Switching between connected cameras with the panel controls or arrow keys
 - Mirrored preview toggle
 - Preferred-camera selection by matching part of the device name
-- Live frame and camera error status
+- Live frame, stalled video, and camera error status
+- Startup timeout and retry control for cameras that do not produce video
+- Camera selection preserved by device ID when connected devices change
 - Cleaner display names for UVC devices that repeat their product name
 
 ## Install
@@ -20,6 +22,10 @@ omarchy plugin add https://github.com/joramser/camera-test.git --enable --yes
 View this plugin in the [Omarchy plugin directory](https://plugins.omarchy.org/plugin.html?id=joramser.camera-test).
 
 The widget defaults to the right section of the bar. Click the camera icon to open or close the preview.
+
+The status turns live when video frames arrive. If no frame arrives within 10 seconds of starting the camera, or video stops for 3 seconds, the panel shows a diagnostic message and a **Retry camera** button. Retry releases and recreates the capture pipeline. Video that resumes automatically restores the live status.
+
+Connected cameras are detected while the panel is open. Adding or removing another camera preserves the selected device; if the selected camera disappears, the plugin falls back to the preferred or default camera.
 
 ## Remove
 

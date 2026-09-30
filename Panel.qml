@@ -13,12 +13,16 @@ Panel {
   property var hostWidget: null
   readonly property var barIdentity: hostWidget || root
 
-  property int currentDeviceIndex: -1
+  property string selectedDeviceId: ""
   property bool receivedFrame: false
+  property bool videoStalled: false
+  property bool startupTimedOut: false
+  property bool resettingCapture: false
 
   readonly property var devices: mediaDevices.videoInputs
   readonly property bool hasCamera: devices.length > 0
-  readonly property var selectedDevice: hasCamera && currentDeviceIndex >= 0
+  readonly property int currentDeviceIndex: deviceIndex(selectedDeviceId)
+  readonly property var selectedDevice: currentDeviceIndex >= 0 && currentDeviceIndex < devices.length
     ? devices[currentDeviceIndex]
     : mediaDevices.defaultVideoInput
   readonly property string cameraName: hasCamera && currentDeviceIndex >= 0
@@ -32,6 +36,43 @@ Panel {
     : ""
   readonly property color contentForeground: bar ? bar.foreground : Color.foreground
   readonly property string contentFontFamily: bar ? bar.fontFamily : Style.font.family
+  readonly property bool videoLive: receivedFrame && !videoStalled && cameraActive && cameraError === ""
+  readonly property bool needsRetry: hasCamera && (cameraError !== "" || startupTimedOut || videoStalled)
+  readonly property string statusText: !hasCamera ? "Camera unavailable"
+    : cameraError !== "" ? cameraError
+    : videoStalled ? "Video stalled - no recent frames"
+    : startupTimedOut ? "No video received - try restarting the camera"
+    : videoLive ? "LIVE - frames received"
+    : "Waiting for video..."
+
+  function deviceIndex(id) {
+    for (var i = 0; i < devices.length; ++i) {
+      if (String(devices[i].id) === id) return i
+    }
+    return -1
+  }
+
+  function resetVideoStatus() {
+    startupTimer.stop()
+    frameWatchdog.stop()
+    receivedFrame = false
+    videoStalled = false
+    startupTimedOut = false
+    preview.clearOutput()
+  }
+
+  function restartCapture() {
+    // Unload first, then recreate on the next event-loop turn to release V4L2.
+    resettingCapture = true
+    resetVideoStatus()
+    Qt.callLater(function() { root.resettingCapture = false })
+  }
+
+  onSelectedDeviceIdChanged: restartCapture()
+  onOpenedChanged: {
+    if (opened) ensureDevice()
+    else resetVideoStatus()
+  }
 
   function normalizedCameraName(description) {
     var separator = description.lastIndexOf(": ")
@@ -70,29 +111,29 @@ Panel {
 
   function ensureDevice() {
     if (!hasCamera) {
-      currentDeviceIndex = -1
-      receivedFrame = false
+      selectedDeviceId = ""
+      resetVideoStatus()
       return
     }
-    if (currentDeviceIndex < 0 || currentDeviceIndex >= devices.length)
-      currentDeviceIndex = preferredDeviceIndex()
+    if (currentDeviceIndex < 0)
+      selectedDeviceId = String(devices[preferredDeviceIndex()].id)
   }
 
   function chooseDevice(delta) {
-    if (!hasCamera) return
-    currentDeviceIndex = (Math.max(0, currentDeviceIndex) + delta + devices.length) % devices.length
-    receivedFrame = false
+    if (devices.length < 2) return
+    var index = (Math.max(0, currentDeviceIndex) + delta + devices.length) % devices.length
+    selectedDeviceId = String(devices[index].id)
   }
 
   function open() {
-    currentDeviceIndex = preferredDeviceIndex()
-    receivedFrame = false
+    if (root.opened) return
+    selectedDeviceId = hasCamera ? String(devices[preferredDeviceIndex()].id) : ""
+    resetVideoStatus()
     root.controller.show()
   }
 
   function close() {
     root.controller.hide()
-    receivedFrame = false
   }
 
   function toggle() {
@@ -115,7 +156,8 @@ Panel {
   // cleared. Destroy the pipeline so closing the panel always frees the device.
   Loader {
     id: cameraLoader
-    active: root.opened && root.hasCamera
+    active: root.opened && root.currentDeviceIndex >= 0 && !root.resettingCapture
+    onLoaded: startupTimer.restart()
 
     sourceComponent: Component {
       Item {
@@ -139,7 +181,34 @@ Panel {
   Connections {
     target: preview.videoSink
     function onVideoFrameChanged() {
+      if (!root.opened || !cameraLoader.item || root.resettingCapture) return
+      // QVideoFrame.isValid() is not exposed to QML. Invalid/empty frames
+      // have no video size, so they must not mark the preview as live.
+      var size = preview.videoSink.videoSize
+      if (size.width <= 0 || size.height <= 0) return
       root.receivedFrame = true
+      root.videoStalled = false
+      root.startupTimedOut = false
+      startupTimer.stop()
+      frameWatchdog.restart()
+    }
+  }
+
+  Timer {
+    id: startupTimer
+    interval: 10000
+    onTriggered: {
+      if (root.opened && cameraLoader.item && !root.receivedFrame)
+        root.startupTimedOut = true
+    }
+  }
+
+  Timer {
+    id: frameWatchdog
+    interval: 3000
+    onTriggered: {
+      if (root.opened && cameraLoader.item && root.receivedFrame)
+        root.videoStalled = true
     }
   }
 
@@ -231,14 +300,15 @@ Panel {
           VideoOutput {
             id: preview
             anchors.fill: parent
-            visible: root.hasCamera
+            visible: root.videoLive
             fillMode: VideoOutput.PreserveAspectFit
             mirrored: setting("mirrorPreview", true)
           }
 
           Column {
-            visible: !root.hasCamera
+            visible: !root.videoLive
             anchors.centerIn: parent
+            width: parent.width - Style.space(32)
             spacing: Style.space(8)
 
             Text {
@@ -251,7 +321,12 @@ Panel {
 
             Text {
               anchors.horizontalCenter: parent.horizontalCenter
-              text: "Connect a camera and reopen this panel"
+              width: parent.width
+              text: !root.hasCamera ? "Connect a camera to begin"
+                : root.needsRetry ? root.statusText : "Starting camera..."
+              textFormat: Text.PlainText
+              horizontalAlignment: Text.AlignHCenter
+              wrapMode: Text.Wrap
               color: Qt.rgba(1, 1, 1, 0.7)
               font.family: root.contentFontFamily
               font.pixelSize: Style.font.body
@@ -259,26 +334,45 @@ Panel {
           }
         }
 
-        Row {
+        Item {
           width: parent.width
-          spacing: Style.space(8)
+          height: Math.max(statusLabel.implicitHeight, retryButton.visible ? retryButton.implicitHeight : 0, Style.space(8))
 
           Rectangle {
+            id: statusDot
+            anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
             width: Style.space(8)
             height: width
             radius: width / 2
-            color: root.receivedFrame ? "#45d483" : Qt.darker(root.contentForeground, 1.8)
+            color: root.needsRetry ? "#ff6b6b" : root.videoLive ? "#45d483" : Qt.darker(root.contentForeground, 1.8)
           }
 
           Text {
+            id: statusLabel
+            anchors.left: statusDot.right
+            anchors.leftMargin: Style.space(8)
+            anchors.right: retryButton.visible ? retryButton.left : parent.right
+            anchors.rightMargin: retryButton.visible ? Style.space(8) : 0
             anchors.verticalCenter: parent.verticalCenter
-            text: root.cameraError !== ""
-              ? root.cameraError
-              : (root.receivedFrame ? "LIVE - frames received" : (root.hasCamera ? "Waiting for video..." : "Camera unavailable"))
-            color: root.cameraError !== "" ? "#ff6b6b" : Qt.darker(root.contentForeground, 1.35)
+            text: root.statusText
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            color: root.needsRetry ? "#ff6b6b" : Qt.darker(root.contentForeground, 1.35)
             font.family: root.contentFontFamily
             font.pixelSize: Style.font.caption
+          }
+
+          PanelActionButton {
+            id: retryButton
+            visible: root.needsRetry
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            iconText: "\uf01e"
+            tooltipText: "Retry camera"
+            foreground: root.contentForeground
+            fontFamily: root.contentFontFamily
+            onClicked: root.restartCapture()
           }
         }
       }

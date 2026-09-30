@@ -36,6 +36,7 @@ Panel {
     : ""
   readonly property color contentForeground: bar ? bar.foreground : Color.foreground
   readonly property string contentFontFamily: bar ? bar.fontFamily : Style.font.family
+  readonly property bool mirrorPreview: setting("mirrorPreview", true)
   readonly property bool videoLive: receivedFrame && !videoStalled && cameraActive && cameraError === ""
   readonly property bool needsRetry: hasCamera && (cameraError !== "" || startupTimedOut || videoStalled)
   readonly property string statusText: !hasCamera ? "Camera unavailable"
@@ -50,6 +51,20 @@ Panel {
       if (String(devices[i].id) === id) return i
     }
     return -1
+  }
+
+  function toggleMirrorPreview() {
+    var entry = { id: root.moduleName }
+    for (var key in root.settings) {
+      if (key !== "id") entry[key] = root.settings[key]
+    }
+    entry.mirrorPreview = !root.mirrorPreview
+
+    root.settings = entry
+    if (root.hostWidget && "settings" in root.hostWidget)
+      root.hostWidget.settings = entry
+    if (root.bar && root.bar.shell && typeof root.bar.shell.updateEntryInline === "function")
+      root.bar.shell.updateEntryInline(root.moduleName, entry)
   }
 
   function resetVideoStatus() {
@@ -247,11 +262,22 @@ Panel {
             anchors.right: controls.left
             anchors.rightMargin: Style.space(10)
             text: root.cameraName
+            textFormat: Text.PlainText
             color: root.contentForeground
             font.family: root.contentFontFamily
             font.pixelSize: Style.font.subtitle
             font.bold: true
             elide: Text.ElideRight
+
+            HoverHandler {
+              id: titleHover
+            }
+
+            PanelToolTip {
+              visible: root.opened && root.hasCamera && title.truncated && titleHover.hovered
+              text: root.cameraName
+              fontFamily: root.contentFontFamily
+            }
           }
 
           Row {
@@ -259,6 +285,16 @@ Panel {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             spacing: Style.space(2)
+
+            PanelActionButton {
+              iconText: root.mirrorPreview ? "\uf205" : "\uf204"
+              tooltipText: root.mirrorPreview
+                ? "Mirror preview: on (click to turn off)"
+                : "Mirror preview: off (click to turn on)"
+              foreground: root.contentForeground
+              fontFamily: root.contentFontFamily
+              onClicked: root.toggleMirrorPreview()
+            }
 
             PanelActionButton {
               enabled: root.devices.length > 1
@@ -302,7 +338,7 @@ Panel {
             anchors.fill: parent
             visible: root.videoLive
             fillMode: VideoOutput.PreserveAspectFit
-            mirrored: setting("mirrorPreview", true)
+            mirrored: root.mirrorPreview
           }
 
           Column {

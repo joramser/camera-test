@@ -6,6 +6,9 @@ Camera Test is an Omarchy Shell bar widget for previewing and verifying connecte
 
 - Live camera preview from the Omarchy bar
 - Switching between connected cameras with the panel controls or arrow keys
+- Named camera picker opened from the camera title
+- Delivered frame dimensions and measured incoming frame rate
+- Preview aspect ratio adapts to the video within panel and screen limits
 - Mirrored preview toggle directly in the panel, saved to plugin settings
 - Full camera-name tooltip when the panel title is truncated
 - Preferred-camera selection by matching part of the device name
@@ -29,6 +32,24 @@ Use the toggle beside the camera controls to turn preview mirroring on or off. T
 The status turns live when video frames arrive. If no frame arrives within 10 seconds of starting the camera, or video stops for 3 seconds, the panel shows a diagnostic message and a **Retry camera** button. Retry releases and recreates the capture pipeline. Video that resumes automatically restores the live status.
 
 Connected cameras are detected while the panel is open. Adding or removing another camera preserves the selected device; if the selected camera disappears, the plugin falls back to the preferred or default camera.
+
+Click the camera title or its chevron to choose a camera by name. The numbered list corresponds to the camera counter and helps distinguish devices with identical names. The preview adapts to the arriving video's aspect ratio, including 4:3 and portrait video, while staying within the available panel space.
+
+Below the status, diagnostics show the delivered frame dimensions and the observed incoming frame rate. FPS is sampled about once per second using the number of frames actually received and the elapsed time; it is not the camera's advertised frame rate. Diagnostics reset when switching cameras or retrying.
+
+## Keyboard Controls
+
+With the panel focused:
+
+| Key | Action |
+| --- | --- |
+| Left / Right | Previous / next camera |
+| Enter / Space | Open the named camera picker |
+| M | Toggle preview mirroring |
+| R | Retry the selected camera |
+| Escape | Close the panel |
+
+Inside the camera picker, use Up / Down to move, Enter / Space to select, and Escape to dismiss the picker without closing the panel.
 
 ## Remove
 

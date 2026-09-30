@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import QtMultimedia
 import Quickshell
 import qs.Commons
@@ -18,9 +19,17 @@ Panel {
   property bool videoStalled: false
   property bool startupTimedOut: false
   property bool resettingCapture: false
+  property int frameWidth: 0
+  property int frameHeight: 0
+  property int sampleFrameCount: 0
+  property real sampleStartedAt: 0
+  property real measuredFps: -1
 
   readonly property var devices: mediaDevices.videoInputs
   readonly property bool hasCamera: devices.length > 0
+  readonly property var cameraOptions: devices.map(function(device, index) {
+    return { value: String(device.id), label: (index + 1) + ". " + normalizedCameraName(String(device.description)) }
+  })
   readonly property int currentDeviceIndex: deviceIndex(selectedDeviceId)
   readonly property var selectedDevice: currentDeviceIndex >= 0 && currentDeviceIndex < devices.length
     ? devices[currentDeviceIndex]
@@ -39,6 +48,10 @@ Panel {
   readonly property bool mirrorPreview: setting("mirrorPreview", true)
   readonly property bool videoLive: receivedFrame && !videoStalled && cameraActive && cameraError === ""
   readonly property bool needsRetry: hasCamera && (cameraError !== "" || startupTimedOut || videoStalled)
+  readonly property real previewAspectRatio: frameWidth > 0 && frameHeight > 0 ? frameWidth / frameHeight : 16 / 9
+  readonly property string diagnosticsText: frameWidth > 0 && frameHeight > 0
+    ? frameWidth + " × " + frameHeight + " · " + (measuredFps < 0 ? "Measuring FPS..." : measuredFps.toFixed(1) + " fps")
+    : ""
   readonly property string statusText: !hasCamera ? "Camera unavailable"
     : cameraError !== "" ? cameraError
     : videoStalled ? "Video stalled - no recent frames"
@@ -73,7 +86,54 @@ Panel {
     receivedFrame = false
     videoStalled = false
     startupTimedOut = false
+    frameWidth = 0
+    frameHeight = 0
+    sampleFrameCount = 0
+    sampleStartedAt = 0
+    measuredFps = -1
     preview.clearOutput()
+  }
+
+  function recordFrame(width, height, timestamp) {
+    if (width <= 0 || height <= 0) return
+    if (!receivedFrame || frameWidth !== width || frameHeight !== height) {
+      sampleStartedAt = timestamp
+      sampleFrameCount = 0
+      measuredFps = -1
+    } else {
+      sampleFrameCount++
+    }
+    frameWidth = width
+    frameHeight = height
+    receivedFrame = true
+    videoStalled = false
+    startupTimedOut = false
+    startupTimer.stop()
+    frameWatchdog.restart()
+  }
+
+  function updateFrameRate(timestamp) {
+    var elapsed = timestamp - sampleStartedAt
+    if (elapsed > 0) measuredFps = sampleFrameCount * 1000 / elapsed
+    sampleFrameCount = 0
+    sampleStartedAt = timestamp
+  }
+
+  function fittedPreviewSize(maxWidth, maxHeight) {
+    var width = Math.max(1, Math.min(maxWidth, maxHeight * previewAspectRatio))
+    return Qt.size(width, width / previewAspectRatio)
+  }
+
+  function selectDevice(id) {
+    if (deviceIndex(id) < 0) return
+    selectedDeviceId = id
+  }
+
+  function handleTextKey(text, modifiers) {
+    if (!opened || (modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) return
+    var key = text.toLowerCase()
+    if (key === "m") toggleMirrorPreview()
+    else if (key === "r" && hasCamera) restartCapture()
   }
 
   function restartCapture() {
@@ -86,7 +146,10 @@ Panel {
   onSelectedDeviceIdChanged: restartCapture()
   onOpenedChanged: {
     if (opened) ensureDevice()
-    else resetVideoStatus()
+    else {
+      cameraPicker.close()
+      resetVideoStatus()
+    }
   }
 
   function normalizedCameraName(description) {
@@ -137,7 +200,7 @@ Panel {
   function chooseDevice(delta) {
     if (devices.length < 2) return
     var index = (Math.max(0, currentDeviceIndex) + delta + devices.length) % devices.length
-    selectedDeviceId = String(devices[index].id)
+    selectDevice(String(devices[index].id))
   }
 
   function open() {
@@ -164,7 +227,10 @@ Panel {
 
   MediaDevices {
     id: mediaDevices
-    onVideoInputsChanged: root.ensureDevice()
+    onVideoInputsChanged: {
+      cameraPicker.close()
+      root.ensureDevice()
+    }
   }
 
   // Qt's FFmpeg backend can retain a V4L2 descriptor after Camera.active is
@@ -200,13 +266,16 @@ Panel {
       // QVideoFrame.isValid() is not exposed to QML. Invalid/empty frames
       // have no video size, so they must not mark the preview as live.
       var size = preview.videoSink.videoSize
-      if (size.width <= 0 || size.height <= 0) return
-      root.receivedFrame = true
-      root.videoStalled = false
-      root.startupTimedOut = false
-      startupTimer.stop()
-      frameWatchdog.restart()
+      root.recordFrame(size.width, size.height, Date.now())
     }
+  }
+
+  Timer {
+    id: fpsTimer
+    interval: 1000
+    repeat: true
+    running: root.opened && root.receivedFrame && !root.resettingCapture
+    onTriggered: root.updateFrameRate(Date.now())
   }
 
   Timer {
@@ -222,8 +291,10 @@ Panel {
     id: frameWatchdog
     interval: 3000
     onTriggered: {
-      if (root.opened && cameraLoader.item && root.receivedFrame)
+      if (root.opened && cameraLoader.item && root.receivedFrame) {
         root.videoStalled = true
+        root.measuredFps = 0
+      }
     }
   }
 
@@ -241,11 +312,16 @@ Panel {
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
+      blocked: cameraPicker.opened
       onMoveRequested: function(dx, dy) {
         if (dx !== 0) root.chooseDevice(dx)
       }
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
+      onTextKey: function(text, modifiers) { root.handleTextKey(text, modifiers) }
+      onActivateRequested: {
+        if (root.hasCamera) cameraPicker.open()
+      }
 
       Column {
         id: content
@@ -253,14 +329,16 @@ Panel {
         spacing: Style.space(12)
 
         Item {
+          id: header
           width: parent.width
-          height: title.implicitHeight
+          height: Math.max(title.implicitHeight, controls.implicitHeight)
 
           Text {
             id: title
             anchors.left: parent.left
-            anchors.right: controls.left
+            anchors.right: pickerChevron.left
             anchors.rightMargin: Style.space(10)
+            anchors.verticalCenter: parent.verticalCenter
             text: root.cameraName
             textFormat: Text.PlainText
             color: root.contentForeground
@@ -274,9 +352,117 @@ Panel {
             }
 
             PanelToolTip {
-              visible: root.opened && root.hasCamera && title.truncated && titleHover.hovered
+              visible: root.opened && root.hasCamera && !cameraPicker.opened && title.truncated && titleHover.hovered
               text: root.cameraName
               fontFamily: root.contentFontFamily
+            }
+
+            MouseArea {
+              anchors.fill: parent
+              enabled: root.hasCamera
+              cursorShape: Qt.PointingHandCursor
+              onClicked: cameraPicker.opened ? cameraPicker.close() : cameraPicker.open()
+            }
+          }
+
+          PanelActionButton {
+            id: pickerChevron
+            anchors.right: controls.left
+            anchors.rightMargin: Style.space(8)
+            anchors.verticalCenter: parent.verticalCenter
+            enabled: root.hasCamera
+            opacity: enabled ? 1 : 0.35
+            iconText: "\uf078"
+            tooltipText: "Choose camera (Enter)"
+            foreground: root.contentForeground
+            fontFamily: root.contentFontFamily
+            onClicked: cameraPicker.opened ? cameraPicker.close() : cameraPicker.open()
+          }
+
+          Popup {
+            id: cameraPicker
+            x: 0
+            y: header.height + Style.space(4)
+            width: header.width
+            height: Math.min(cameraList.contentHeight + topPadding + bottomPadding,
+                             Style.spacing.popupRowHeight * 8 + topPadding + bottomPadding,
+                             Math.max(Style.spacing.popupRowHeight, panel.contentHeight - header.height - Style.space(8)))
+            padding: Style.space(4)
+            focus: true
+
+            background: BorderSurface {
+              color: Color.popups.background
+              borderSpec: Border.surfaceSpec("popups", "border", Color.popups.border, Style.normalBorderWidth)
+              radius: Style.cornerRadius
+            }
+
+            onOpened: {
+              cameraList.currentIndex = Math.max(0, root.currentDeviceIndex)
+              cameraList.positionViewAtIndex(cameraList.currentIndex, ListView.Contain)
+              cameraList.forceActiveFocus()
+            }
+            onClosed: {
+              if (root.opened) keyCatcher.forceActiveFocus()
+            }
+
+            contentItem: ListView {
+              id: cameraList
+              model: root.cameraOptions
+              clip: true
+              boundsBehavior: Flickable.StopAtBounds
+              ScrollBar.vertical: ScrollBar {}
+
+              function selectCurrent() {
+                if (currentIndex < 0 || currentIndex >= root.cameraOptions.length) return
+                root.selectDevice(root.cameraOptions[currentIndex].value)
+                cameraPicker.close()
+              }
+
+              Keys.onPressed: function(event) {
+                if (event.key === Qt.Key_Escape) cameraPicker.close()
+                else if (event.key === Qt.Key_Down || event.text === "j") {
+                  currentIndex = Math.min(count - 1, currentIndex + 1)
+                  positionViewAtIndex(currentIndex, ListView.Contain)
+                } else if (event.key === Qt.Key_Up || event.text === "k") {
+                  currentIndex = Math.max(0, currentIndex - 1)
+                  positionViewAtIndex(currentIndex, ListView.Contain)
+                } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)
+                  selectCurrent()
+                else return
+                event.accepted = true
+              }
+
+              delegate: Rectangle {
+                required property var modelData
+                required property int index
+                width: cameraList.width
+                height: Style.spacing.popupRowHeight
+                color: index === cameraList.currentIndex ? Style.hoverFillFor(root.contentForeground, Color.accent) : "transparent"
+
+                Text {
+                  anchors.fill: parent
+                  anchors.leftMargin: Style.spacing.controlPaddingX
+                  anchors.rightMargin: Style.spacing.controlPaddingX
+                  verticalAlignment: Text.AlignVCenter
+                  text: modelData.label
+                  textFormat: Text.PlainText
+                  elide: Text.ElideRight
+                  color: root.contentForeground
+                  font.family: root.contentFontFamily
+                  font.pixelSize: Style.font.body
+                }
+
+                MouseArea {
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onPositionChanged: cameraList.currentIndex = parent.index
+                  onClicked: {
+                    cameraList.currentIndex = parent.index
+                    cameraList.selectCurrent()
+                  }
+                }
+              }
             }
           }
 
@@ -289,8 +475,8 @@ Panel {
             PanelActionButton {
               iconText: root.mirrorPreview ? "\uf205" : "\uf204"
               tooltipText: root.mirrorPreview
-                ? "Mirror preview: on (click to turn off)"
-                : "Mirror preview: off (click to turn on)"
+                ? "Mirror preview: on (M to turn off)"
+                : "Mirror preview: off (M to turn on)"
               foreground: root.contentForeground
               fontFamily: root.contentFontFamily
               onClicked: root.toggleMirrorPreview()
@@ -327,8 +513,15 @@ Panel {
         }
 
         Rectangle {
-          width: parent.width
-          height: Math.round(width * 9 / 16)
+          readonly property real maxPreviewHeight: Math.max(1, Math.min(Style.space(520),
+            panel.availableCardHeight > 0
+              ? panel.availableCardHeight - panel.verticalContentInset - header.height - statusRow.height
+                - (diagnostics.visible ? diagnostics.implicitHeight : 0) - content.spacing * (diagnostics.visible ? 3 : 2)
+              : Style.space(520)))
+          readonly property size fittedSize: root.fittedPreviewSize(parent.width, maxPreviewHeight)
+          anchors.horizontalCenter: parent.horizontalCenter
+          width: fittedSize.width
+          height: fittedSize.height
           radius: Style.cornerRadius
           color: "black"
           clip: true
@@ -371,6 +564,7 @@ Panel {
         }
 
         Item {
+          id: statusRow
           width: parent.width
           height: Math.max(statusLabel.implicitHeight, retryButton.visible ? retryButton.implicitHeight : 0, Style.space(8))
 
@@ -401,15 +595,27 @@ Panel {
 
           PanelActionButton {
             id: retryButton
-            visible: root.needsRetry
+            visible: root.hasCamera
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             iconText: "\uf01e"
-            tooltipText: "Retry camera"
+            tooltipText: "Retry camera (R)"
             foreground: root.contentForeground
             fontFamily: root.contentFontFamily
             onClicked: root.restartCapture()
           }
+        }
+
+        Text {
+          id: diagnostics
+          width: parent.width
+          visible: root.diagnosticsText !== ""
+          text: root.diagnosticsText
+          textFormat: Text.PlainText
+          wrapMode: Text.Wrap
+          color: Qt.darker(root.contentForeground, 1.35)
+          font.family: root.contentFontFamily
+          font.pixelSize: Style.font.caption
         }
       }
     }

@@ -1,8 +1,8 @@
 import QtQuick
 import QtQuick.Controls
 import QtMultimedia
-import Quickshell
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 Panel {
@@ -43,7 +43,7 @@ Panel {
   readonly property string cameraError: cameraLoader.item
     ? String(cameraLoader.item.cameraError || "")
     : ""
-  readonly property color contentForeground: bar ? bar.foreground : Color.foreground
+  readonly property color contentForeground: bar ? bar.foreground : Commons.Color.foreground
   readonly property string contentFontFamily: bar ? bar.fontFamily : Style.font.family
   readonly property bool mirrorPreview: setting("mirrorPreview", true)
   readonly property bool videoLive: receivedFrame && !videoStalled && cameraActive && cameraError === ""
@@ -391,8 +391,8 @@ Panel {
             focus: true
 
             background: BorderSurface {
-              color: Color.popups.background
-              borderSpec: Border.surfaceSpec("popups", "border", Color.popups.border, Style.normalBorderWidth)
+              color: Commons.Color.popups.background
+              borderSpec: Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Style.normalBorderWidth)
               radius: Style.cornerRadius
             }
 
@@ -437,7 +437,7 @@ Panel {
                 required property int index
                 width: cameraList.width
                 height: Style.spacing.popupRowHeight
-                color: index === cameraList.currentIndex ? Style.hoverFillFor(root.contentForeground, Color.accent) : "transparent"
+                color: index === cameraList.currentIndex ? Style.hoverFillFor(root.contentForeground, Commons.Color.accent) : "transparent"
 
                 Text {
                   anchors.fill: parent
